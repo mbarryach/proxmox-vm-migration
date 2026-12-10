@@ -1,73 +1,206 @@
-Migración de Máquinas Virtuales entre Nodos Proxmox
+# Migración de Máquinas Virtuales en Proxmox
 
-Guía paso a paso para migrar una máquina virtual (VM) entre dos servidores Proxmox independientes (fuera de clúster) utilizando copias de seguridad comprimidas (vzdump) y transferencia directa por red (rsync).
+## 1. Objetivo
 
-📋 Requisitos previos
+Este procedimiento describe cómo migrar una máquina virtual (VM) desde un nodo Proxmox de origen hacia otro nodo Proxmox independiente (fuera de clúster), utilizando una copia de seguridad y su posterior transferencia a través de la red.
 
-• Acceso root o con privilegios suficientes en ambos nodos (vía Web UI y SSH).
-• Conectividad de red (puerto SSH 22) entre el servidor de origen y el de destino.
-• Espacio en disco suficiente en /var/lib/vz/dump/ en ambos servidores para almacenar temporalmente la copia comprimida.
+El proceso se divide en cuatro fases:
 
-1. Generación de la copia de seguridad (Nodo de origen)
+1. Generación de la copia de seguridad en el nodo de origen.
+2. Transferencia del archivo de respaldo al nodo de destino.
+3. Restauración de la máquina virtual en el nuevo nodo.
+4. Verificación del funcionamiento tras la migración.
 
-Empaqueta el disco y la configuración de la máquina virtual en un archivo .vma.zst.
+---
 
-Vía Interfaz Web
+## 2. Generación de la copia de seguridad (Nodo de origen)
 
-1. Accede al panel web del Proxmox de origen y selecciona la VM.
-2. Navega a Copia de seguridad > Copia de seguridad ahora.
-3. Selecciona el almacenamiento (habitualmente local) y el modo de compresión ZSTD.
-4. Pulsa Copia de seguridad y espera a que la consola muestre TASK OK.
+El primer paso consiste en generar una copia de seguridad que incluya la configuración y los discos de la máquina virtual.
 
-Vía Consola (SSH)
+### Opción A: Mediante interfaz web
 
-Ejecuta el siguiente comando sustituyendo <VMID> por el ID de la máquina virtual:
-bash
+1. Acceder al panel web de **Proxmox de origen**.
+2. Seleccionar la máquina virtual que se desea migrar.
+3. Acceder a la sección **Copia de seguridad**.
+4. Pulsar **Copia de seguridad ahora**.
+5. Configurar los siguientes parámetros:
+   - **Almacenamiento:** `local`.
+   - **Modo:** `Stop` (detiene temporalmente la VM para realizar la copia).
+   - **Compresión:** `ZSTD`.
+6. Iniciar el proceso y esperar a que finalice correctamente. El resultado debe mostrar `TASK OK`.
+
+### Opción B: Mediante consola (SSH)
+
+Ejecutar el siguiente comando, sustituyendo `<VMID>` por el identificador de la máquina virtual:
+
+```bash
 vzdump <VMID> --mode stop --compress zstd --dumpdir /var/lib/vz/dump/
-Usa el código con precaución.
-[!NOTE]
-El archivo generado se guardará por defecto en /var/lib/vz/dump/ con el formato vzdump-qemu-<VMID>-<FECHA>.vma.zst.
+```
 
-2. Transferencia del backup al servidor de destino
+El archivo generado se almacenará en:
 
-Transfiere el archivo generado desde el servidor de origen hacia el directorio de backups del servidor de destino (/var/lib/vz/dump/).
-Desde la consola del servidor de origen, ejecuta:
-bash
+```text
+/var/lib/vz/dump/
+```
+
+Su nombre seguirá el formato:
+
+```text
+vzdump-qemu-<VMID>-<FECHA>.vma.zst
+```
+
+> **Nota:** El modo `stop` apaga temporalmente la máquina virtual durante la generación del respaldo. Es recomendable planificar la intervención para evitar interrupciones del servicio.
+
+---
+
+## 3. Transferencia del archivo al servidor de destino
+
+Una vez generada la copia de seguridad, se debe transferir el archivo `.vma.zst` desde el nodo de origen hasta el directorio de respaldos del nodo de destino.
+
+Desde la consola del **servidor de origen**, ejecutar:
+
+```bash
 rsync -avh --progress --partial /var/lib/vz/dump/vzdump-qemu-<VMID>-*.vma.zst root@<IP_DESTINO>:/var/lib/vz/dump/
-Usa el código con precaución.
-Parámetros utilizados:
-• -avh: Conserva permisos, muestra detalles de la operación y formatea los tamaños en unidades legibles.
-• --progress: Muestra el porcentaje de progreso y la velocidad de transferencia en tiempo real.
-• --partial: Permite reanudar la transferencia si se interrumpe la conexión.
-[!TIP]
-Si prefieres utilizar un entorno gráfico en Windows, puedes realizar esta transferencia mediante WinSCP o FileZilla conectándote por SFTP a ambos nodos.
+```
 
-3. Restauración de la VM (Nodo de destino)
+### Descripción de los parámetros
 
-Despliega la máquina virtual en el servidor de destino asignándole un nuevo identificador (<NUEVO_VMID>).
-[!IMPORTANT]
-Reglas para asignar el <NUEVO_VMID>:
-• Debe ser un número entero mayor o igual a 100 (el rango 0–99 está reservado para el sistema).
-• Debe estar libre en el nodo de destino (no puede coincidir con otra VM o contenedor existente).
-• Puede reutilizarse el mismo ID de origen si está disponible en el destino.
+| Parámetro | Descripción |
+|---|---|
+| `-a` | Modo archivo: conserva permisos, fechas y estructura. |
+| `-v` | Muestra información detallada de la transferencia. |
+| `-h` | Presenta los tamaños en formato legible. |
+| `--progress` | Muestra el progreso de la transferencia. |
+| `--partial` | Conserva los archivos parcialmente transferidos. |
 
-Vía Interfaz Web
+### Alternativas
 
-1. En el Proxmox de destino, ve al almacenamiento local > Backups (o Contenido).
-2. Selecciona el archivo .vma.zst transferido y haz clic en Restaurar.
-3. Asigna un VM ID libre, elige el almacenamiento de destino para los discos y confirma.
+También es posible realizar la transferencia mediante:
 
-Vía Consola (SSH)
+- `scp`.
+- SFTP.
+- WinSCP (cliente gráfico).
 
-Ejecuta qmrestore indicando la ruta del backup y el nuevo ID (por ejemplo, 105):
-bash
-qmrestore /var/lib/vz/dump/vzdump-qemu-<VMID>-*.vma.zst 105
-Usa el código con precaución.
-(Si necesitas restaurar los discos en un almacenamiento específico distinto al predeterminado, añade --storage <NOMBRE_ALMACENAMIENTO> al final del comando).
+### Comprobación de la transferencia
 
-4. Checklist de verificación post-migración
+En el nodo de destino, comprobar que el archivo se encuentra en:
 
-• [ ] Arranque: La VM inicia correctamente y el sistema operativo carga sin errores.
-• [ ] Puentes de red: La interfaz virtual (vmbr0, etc.) está asignada al puente correcto en el hardware de la VM.
-• [ ] Direccionamiento IP: La IP, máscara, puerta de enlace y DNS son válidos para la red del nuevo nodo.
-• [ ] Limpieza: Se han eliminado los archivos temporales .vma.zst en /var/lib/vz/dump/ de ambos servidores tras confirmar que todo funciona.
+```text
+/var/lib/vz/dump/
+```
+
+Se recomienda verificar que el tamaño del archivo coincide con el original antes de continuar.
+
+---
+
+## 4. Restauración de la máquina virtual (Nodo de destino)
+
+Una vez transferido el respaldo, se puede proceder a restaurar la máquina virtual en el nodo Proxmox de destino.
+
+### Criterios para asignar el VM ID
+
+El identificador de la nueva máquina virtual debe cumplir los siguientes requisitos:
+
+- Ser un número entero mayor o igual a `100`.
+- No estar siendo utilizado por otra máquina virtual o contenedor del nodo de destino.
+- Puede reutilizarse el identificador original si está disponible.
+
+### Opción A: Mediante interfaz web
+
+1. Acceder al panel web del **Proxmox de destino**.
+2. Seleccionar el almacenamiento `local`.
+3. Acceder a **Backups** o **Contenido**.
+4. Seleccionar el archivo `.vma.zst` transferido.
+5. Pulsar **Restaurar**.
+6. Introducir el nuevo identificador de la máquina virtual.
+7. Seleccionar el almacenamiento donde se alojarán los discos.
+8. Confirmar la restauración y esperar a que finalice correctamente.
+
+### Opción B: Mediante consola (SSH)
+
+Ejecutar el siguiente comando:
+
+```bash
+qmrestore /var/lib/vz/dump/vzdump-qemu-<VMID>-<FECHA>.vma.zst <NUEVO_VMID>
+```
+
+Por ejemplo:
+
+```bash
+qmrestore /var/lib/vz/dump/vzdump-qemu-100-2026_12_10-18_30_00.vma.zst 105
+```
+
+En este ejemplo, la máquina virtual se restaurará con el identificador `105`.
+
+> **Nota:** Es posible especificar un almacenamiento de destino mediante el parámetro `--storage <ALMACENAMIENTO>`.
+
+---
+
+## 5. Verificación posterior a la migración
+
+Una vez completada la restauración, es necesario comprobar que la máquina virtual funciona correctamente en el nuevo nodo.
+
+### 5.1. Comprobación del arranque
+
+- Iniciar la máquina virtual.
+- Comprobar que el sistema operativo carga correctamente.
+- Verificar que no aparecen errores durante el arranque.
+- Comprobar que los servicios necesarios están funcionando.
+
+### 5.2. Comprobación de la configuración de red
+
+Revisar la configuración de las interfaces de red virtuales de Proxmox.
+
+Comprobar especialmente:
+
+- Bridge asignado a cada interfaz.
+- Modelo de tarjeta de red virtual.
+- VLAN, si corresponde.
+- Dirección MAC, si es necesario conservarla.
+- Configuración de red interna del sistema operativo.
+
+Las interfaces deben estar conectadas a los bridges correspondientes del nuevo servidor (por ejemplo, `vmbr0`).
+
+### 5.3. Comprobación de conectividad
+
+Dentro de la máquina virtual, verificar:
+
+- Dirección IP.
+- Máscara de red.
+- Puerta de enlace predeterminada.
+- Servidores DNS.
+- Conectividad con otros equipos.
+- Acceso a Internet, si corresponde.
+
+Si el nodo de destino utiliza una subred diferente, será necesario adaptar la configuración de red de la máquina virtual.
+
+### 5.4. Limpieza de archivos temporales
+
+Una vez comprobado que la máquina virtual funciona correctamente, se pueden eliminar los archivos de respaldo utilizados durante la migración para liberar espacio en disco.
+
+Revisar los archivos de ambos nodos antes de eliminarlos.
+
+---
+
+## 6. Consideraciones importantes
+
+- Comprobar que el nodo de destino dispone de suficiente espacio para restaurar los discos.
+- Verificar que el almacenamiento de destino es compatible con los discos de la máquina virtual.
+- Mantener una copia de seguridad original hasta confirmar que la migración ha finalizado correctamente.
+- Comprobar que no existen conflictos de direcciones IP o MAC con otras máquinas de la infraestructura.
+- Revisar la configuración de los bridges y VLAN del nodo de destino.
+- No eliminar la VM original hasta validar completamente la nueva instalación.
+
+---
+
+## 7. Resultado esperado
+
+Al finalizar el procedimiento, la máquina virtual estará restaurada y operativa en el nodo Proxmox de destino, sin necesidad de que ambos servidores pertenezcan al mismo clúster.
+
+La migración se habrá realizado mediante un proceso de respaldo, transferencia y restauración, conservando la configuración y los discos de la máquina virtual.
+
+---
+
+**Tecnología:** Proxmox VE  
+**Método:** Backup y restauración mediante `vzdump`, `rsync` y `qmrestore`  
+**Formato de respaldo:** `.vma.zst`
